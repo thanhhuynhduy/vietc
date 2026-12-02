@@ -283,7 +283,7 @@ Dboard tập trung tối ưu hoàn toàn cho **Pure Wayland (`zwp_virtual_keyboa
 
 ### 4.3. Giới hạn Dải Keycode An toàn (`1..=111`) Tránh Xung đột Trình duyệt
 - **Vấn đề Kỹ thuật:** Trong nhân Linux, các keycode $\ge 112$ tương ứng với các phím đặc biệt (ví dụ: 127 = `KEY_COMPOSE`/`ContextMenu`, 131 = `KEY_UNDO`, 133 = `KEY_COPY`, 137 = `KEY_CUT`, 135 = `KEY_PASTE`). Trình duyệt Chromium, Electron (VS Code, Slack) lắng nghe các keycode này ở cấp độ sâu và sẽ tự động kích hoạt menu ngữ cảnh hoặc thực hiện lệnh Paste ngoài ý muốn.
-- **Quy tắc Bất biến:** Mọi sự kiện phím gõ/điều hướng mà Virtual Keyboard phát ra (`is_vk_typing_or_nav_keycode`) đều nằm trong dải an toàn `1..=111` (các phím `LWIN=125`/`RWIN=126` chỉ khai báo trong bảng XKB `STANDARD_KEYS` làm metadata modifier và luôn được chuyển tiếp nguyên bản qua `/dev/uinput`).
+- **Quy tắc Bất biến:** Mọi sự kiện phím gõ/điều hướng/Numpad (`KEYPAD` `71..=83` hỗ trợ đầy đủ cả `NumLock ON/OFF` không gây tráo keymap trên COSMIC/Smithay) mà Virtual Keyboard phát ra (`is_vk_typing_or_nav_keycode`) đều nằm trong dải an toàn `1..=111` (các phím `KEY_CAPSLOCK=58`, `KEY_NUMLOCK=69`, `LWIN=125`/`RWIN=126` chỉ khai báo trong bảng XKB `STANDARD_KEYS` làm metadata và luôn được chuyển tiếp nguyên bản qua `/dev/uinput`).
 
 ### 4.4. Quy trình Thay thế Văn bản Nguyên tử (`replace_text`)
 Mỗi giao dịch thay thế ký tự diễn ra tuần tự và nguyên tử trong 1 batch Wayland khép kín:

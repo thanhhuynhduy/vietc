@@ -173,11 +173,17 @@ pub(crate) fn char_to_vk_stroke(ch: char) -> Option<VkKeyStroke> {
     char_to_vk_stroke_for_layout(KeyboardLayout::UsQwerty, ch)
 }
 
+/// Returns `true` if `keycode` is a NumLock-dependent keypad digit or decimal
+/// key (`KEY_KP0..=KEY_KP9`, `KEY_KPDOT`, evdev `71..=73 | 75..=77 | 79..=83`).
+pub(crate) fn is_numlock_keypad_keycode(keycode: u16) -> bool {
+    matches!(keycode, 71..=73 | 75..=77 | 79..=83)
+}
+
 /// Returns `true` if `keycode` is a standard typing, editing, navigation, or
-/// NumLock-independent Numpad delimiter key defined in our virtual-keyboard XKB
-/// keymap (excluding system modifiers, CapsLock, and NumLock-dependent keypad
-/// digits so compositor shortcuts, hardware LEDs, and NumLock OFF navigation
-/// stay 100% native on uinput).
+/// Numpad key defined in our virtual-keyboard XKB keymap (excluding system
+/// modifiers and lock keys so compositor shortcuts and hardware LEDs stay
+/// native on uinput, while Numpad keys use the XKB `KEYPAD` type on VK to
+/// avoid Smithay/COSMIC keymap-swap NumLock drops on the first numpad press).
 pub(crate) fn is_vk_typing_or_nav_keycode(keycode: u16) -> bool {
     matches!(
         keycode,
@@ -187,8 +193,7 @@ pub(crate) fn is_vk_typing_or_nav_keycode(keycode: u16) -> bool {
             | 55
             | 57
             | 59..=68
-            | 74
-            | 78
+            | 71..=83
             | 86..=88
             | 96
             | 98
@@ -243,19 +248,19 @@ const STANDARD_KEYS: &[(&str, u32, &str, &str)] = &[
     ("FK09", 67, "ONE_LEVEL", "[ F9 ]"),
     ("FK10", 68, "ONE_LEVEL", "[ F10 ]"),
     ("NMLK", 69, "ONE_LEVEL", "[ Num_Lock ]"),
-    ("KP7", 71, "ONE_LEVEL", "[ 7 ]"),
-    ("KP8", 72, "ONE_LEVEL", "[ 8 ]"),
-    ("KP9", 73, "ONE_LEVEL", "[ 9 ]"),
+    ("KP7", 71, "KEYPAD", "[ KP_Home, KP_7 ]"),
+    ("KP8", 72, "KEYPAD", "[ KP_Up, KP_8 ]"),
+    ("KP9", 73, "KEYPAD", "[ KP_Prior, KP_9 ]"),
     ("KPSU", 74, "ONE_LEVEL", "[ minus ]"),
-    ("KP4", 75, "ONE_LEVEL", "[ 4 ]"),
-    ("KP5", 76, "ONE_LEVEL", "[ 5 ]"),
-    ("KP6", 77, "ONE_LEVEL", "[ 6 ]"),
+    ("KP4", 75, "KEYPAD", "[ KP_Left, KP_4 ]"),
+    ("KP5", 76, "KEYPAD", "[ KP_Begin, KP_5 ]"),
+    ("KP6", 77, "KEYPAD", "[ KP_Right, KP_6 ]"),
     ("KPAD", 78, "ONE_LEVEL", "[ plus ]"),
-    ("KP1", 79, "ONE_LEVEL", "[ 1 ]"),
-    ("KP2", 80, "ONE_LEVEL", "[ 2 ]"),
-    ("KP3", 81, "ONE_LEVEL", "[ 3 ]"),
-    ("KP0", 82, "ONE_LEVEL", "[ 0 ]"),
-    ("KPDL", 83, "ONE_LEVEL", "[ period ]"),
+    ("KP1", 79, "KEYPAD", "[ KP_End, KP_1 ]"),
+    ("KP2", 80, "KEYPAD", "[ KP_Down, KP_2 ]"),
+    ("KP3", 81, "KEYPAD", "[ KP_Next, KP_3 ]"),
+    ("KP0", 82, "KEYPAD", "[ KP_Insert, KP_0 ]"),
+    ("KPDL", 83, "KEYPAD", "[ KP_Delete, KP_Decimal ]"),
     ("LSGT", 86, "TWO_LEVEL", "[ less, greater ]"),
     ("FK11", 87, "ONE_LEVEL", "[ F11 ]"),
     ("FK12", 88, "ONE_LEVEL", "[ F12 ]"),
@@ -357,6 +362,15 @@ pub(crate) fn build_xkb_keymap_for_layout(layout: KeyboardLayout) -> String {
         map[Lock]= Level2;
         level_name[Level1]= "Base";
         level_name[Level2]= "Caps";
+    };
+    type "KEYPAD" {
+        modifiers= Shift+NumLock;
+        map[none]= Level1;
+        map[Shift]= Level2;
+        map[NumLock]= Level2;
+        map[Shift+NumLock]= Level1;
+        level_name[Level1]= "Base";
+        level_name[Level2]= "Number";
     };
     type "DBOARD_EIGHT_LEVEL" {
         modifiers = Shift + Lock + Mod5 + Mod3;
@@ -770,6 +784,42 @@ mod tests {
                     }
                 }
 
+                // Verify KEYPAD keys decode as digits/decimal under NumLock ON (Mod2)
+                // and navigation keys (non-UTF8) under NumLock OFF.
+                for (evdev_code, expected_digit) in [
+                    (71u32, "7"),
+                    (72, "8"),
+                    (73, "9"),
+                    (75, "4"),
+                    (76, "5"),
+                    (77, "6"),
+                    (79, "1"),
+                    (80, "2"),
+                    (81, "3"),
+                    (82, "0"),
+                    (83, "."),
+                ] {
+                    st_mask(state, 0, 0, XKB_MOD_MOD2, 0, 0, 0);
+                    let mut buf = [0 as c_char; 16];
+                    let len = st_utf8(state, evdev_code + 8, buf.as_mut_ptr(), buf.len());
+                    assert!(
+                        len > 0,
+                        "expected digit for keypad {evdev_code} with NumLock ON"
+                    );
+                    let decoded = CStr::from_ptr(buf.as_ptr()).to_str().unwrap();
+                    assert_eq!(
+                        decoded, expected_digit,
+                        "keypad {evdev_code} mismatch with NumLock ON on {layout:?}"
+                    );
+
+                    st_mask(state, 0, 0, 0, 0, 0, 0);
+                    let off_len = st_utf8(state, evdev_code + 8, buf.as_mut_ptr(), buf.len());
+                    assert_eq!(
+                        off_len, 0,
+                        "keypad {evdev_code} must emit navigation keysym (not digit) with NumLock OFF"
+                    );
+                }
+
                 st_unref(state);
                 km_unref(km);
             }
@@ -779,20 +829,19 @@ mod tests {
     }
 
     #[test]
-    fn numpad_delimiters_route_via_vk_while_numlock_digits_stay_on_uinput() {
-        // Invariant 3: NumLock-independent Numpad delimiters share the VK channel
-        for code in [55u16, 74, 78, 96, 98] {
+    fn numpad_delimiters_and_keypad_digits_route_via_vk() {
+        // Invariant 3 & Smithay/COSMIC NumLock stability: all Numpad delimiters and
+        // KEYPAD digits/dot (evdev 71..=83, strictly within safe 1..=111) share the
+        // VK channel so pressing Numpad keys never triggers a libinput keymap swap.
+        for code in [
+            55u16, 74, 78, 96, 98, 71, 72, 73, 75, 76, 77, 79, 80, 81, 82, 83,
+        ] {
             assert!(
                 is_vk_typing_or_nav_keycode(code),
-                "expected Numpad delimiter keycode {code} to route via VK"
+                "expected Numpad keycode {code} to route via VK"
             );
         }
-        // NumLock-dependent keypad digits/dot stay native on uinput
-        for code in [71u16, 72, 73, 75, 76, 77, 79, 80, 81, 82, 83] {
-            assert!(
-                !is_vk_typing_or_nav_keycode(code),
-                "expected NumLock-dependent keycode {code} to stay on uinput"
-            );
-        }
+        // System lock key KEY_NUMLOCK (69) stays native on uinput
+        assert!(!is_vk_typing_or_nav_keycode(69));
     }
 }

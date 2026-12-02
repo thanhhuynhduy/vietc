@@ -21,7 +21,8 @@ use crate::layout::KeyboardLayout;
 use crate::wayland_vk_keymap::char_to_vk_stroke;
 use crate::wayland_vk_keymap::{
     build_xkb_keymap_for_layout, char_to_vk_stroke_for_layout, is_layout_alpha_evdev,
-    is_vk_typing_or_nav_keycode, XKB_MOD_LOCK, XKB_MOD_MOD2, XKB_MOD_SHIFT,
+    is_numlock_keypad_keycode, is_vk_typing_or_nav_keycode, XKB_MOD_LOCK, XKB_MOD_MOD2,
+    XKB_MOD_SHIFT,
 };
 
 #[allow(
@@ -496,9 +497,12 @@ impl WaylandVirtualKeyboard {
                 let needs_sync = !sess.keymap_synced;
                 let lck = sess.phys_locked();
                 let dep = sess.phys_depressed();
-                if needs_sync && (lck & XKB_MOD_LOCK) != 0 {
-                    // Apply CapsLock before the key press so compositors that
-                    // honor `modifiers` immediately decode the first letter uppercase.
+                if needs_sync
+                    && ((lck & XKB_MOD_LOCK) != 0
+                        || ((lck & XKB_MOD_MOD2) != 0 && is_numlock_keypad_keycode(keycode)))
+                {
+                    // Apply CapsLock (or NumLock on keypad digits) before the key press so
+                    // compositors that honor `modifiers` immediately decode the first press.
                     sess.vk.modifiers(dep, 0, lck, 0);
                 }
                 let ts = sess.next_timestamp_ms();
