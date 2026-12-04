@@ -222,8 +222,24 @@ fn telex_parser_recognizes_qu_and_gi_glides_as_valid() {
 
 #[test]
 fn english_double_s_words_auto_restore_on_space() {
-    // U10: English words with double 's' ("ass", "class", "password") auto-restore on space
-    for (raw, expected) in [("ass", "ass"), ("class", "class"), ("password", "password")] {
+    // U10: Genuine English double-letter words ("class", "password", "office", "address")
+    // auto-restore on space because their Telex-undone stem ("clas", "pasword") is not English,
+    // while deliberate double-key tone undos that yield a valid English word ("ass" -> "as",
+    // "casse" -> "case", "usser" -> "user", "morre" -> "more", "off" -> "of") stay undone.
+    for (raw, expected) in [
+        ("class", "class"),
+        ("password", "password"),
+        ("office", "office"),
+        ("address", "address"),
+        ("ass", "as"),
+        ("casse", "case"),
+        ("usser", "user"),
+        ("morre", "more"),
+        ("saffe", "safe"),
+        ("deffine", "define"),
+        ("off", "of"),
+        ("hassa", "hasa"),
+    ] {
         let mut engine = Engine::new(InputMethod::Telex);
         let mut screen = String::new();
         for ch in raw.chars() {
@@ -237,6 +253,26 @@ fn english_double_s_words_auto_restore_on_space() {
             screen.push_str(&replacement.insert);
         }
         assert_eq!(screen, expected, "raw={raw}");
+    }
+
+    // Contextual phrasal verbs (`turn off`, `log off`, `cut off`) still restore `off`.
+    for phrase in ["turn off ", "log off ", "cut off "] {
+        let mut engine = Engine::new(InputMethod::Telex);
+        let mut screen = String::new();
+        for ch in phrase.chars() {
+            if let Some(EngineEvent::Replace(replacement)) = engine.process_key(ch) {
+                for _ in 0..replacement.delete_before_cursor {
+                    screen.pop();
+                }
+                screen.push_str(&replacement.insert);
+                if ch == ' ' {
+                    screen.push(' ');
+                }
+            } else {
+                screen.push(ch);
+            }
+        }
+        assert_eq!(screen, phrase, "phrase={phrase}");
     }
 }
 

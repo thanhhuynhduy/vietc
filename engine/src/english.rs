@@ -332,8 +332,7 @@ pub fn has_natural_english_double(raw_lower: &str) -> bool {
         || raw_lower.ends_with("off")
         || matches!(
             raw_lower,
-            "ass"
-                | "bass"
+            "bass"
                 | "boss"
                 | "brass"
                 | "chess"
@@ -393,12 +392,6 @@ pub fn has_natural_english_double(raw_lower: &str) -> bool {
         let c0 = chars[i];
         let c1 = chars[i + 1];
         let c2 = chars[i + 2];
-        if c0 == c1
-            && matches!(c0, 's' | 'f' | 'r')
-            && matches!(c2, 'a' | 'e' | 'i' | 'o' | 'u' | 'y')
-        {
-            return true;
-        }
         if i > 0
             && c0 == 'd'
             && c1 == 'd'
@@ -406,6 +399,43 @@ pub fn has_natural_english_double(raw_lower: &str) -> bool {
             && matches!(c2, 'a' | 'e' | 'i' | 'o' | 'u' | 'y' | 'l' | 'r')
         {
             return true;
+        }
+    }
+    false
+}
+
+/// Detect concatenated 2-word English compounds (`officeword`, `classname`,
+/// `accesstoken`, `buffersize`) whose Telex-undone stem is not a valid word.
+fn is_two_part_english_compound(dict: &EnglishDict, raw_lower: &str) -> bool {
+    if raw_lower.len() < 6 || !raw_lower.is_ascii() {
+        return false;
+    }
+    for split in 3..=raw_lower.len() - 3 {
+        let (left, right) = raw_lower.split_at(split);
+        if dict.is_english_word(left) && dict.is_english_word(right) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Detect standard English inflections (`mirrors`, `permissions`, `messages`,
+/// `processes`, `surrounding`, `passed`) whose base lemma is in `dict`.
+fn is_inflected_english_word(dict: &EnglishDict, raw_lower: &str) -> bool {
+    if raw_lower.len() < 4 || !raw_lower.is_ascii() {
+        return false;
+    }
+    for suffix in ["es", "ed", "ing", "er", "ers", "ly", "s"] {
+        if let Some(stem) = raw_lower.strip_suffix(suffix) {
+            if stem.len() >= 3 && dict.is_english_word(stem) {
+                return true;
+            }
+            if matches!(suffix, "ed" | "ing" | "er" | "ers") && stem.len() >= 3 {
+                let with_e = format!("{stem}e");
+                if dict.is_english_word(&with_e) {
+                    return true;
+                }
+            }
         }
     }
     false
@@ -491,9 +521,73 @@ pub(crate) fn should_restore_word_decision(
     }
 
     if composed.is_ascii() {
+        let composed_lower = composed.to_lowercase();
+        if dict.is_english_word(&composed_lower) {
+            // Telex/VNI double-key undo already produced a valid English word
+            // (`as`, `of`, `case`, `user`, `more`, `base`, `his`, ...). Respect
+            // the user's deliberate undo unless `raw` is also a valid English
+            // word and the preceding bigram context explicitly favors `raw`
+            // (e.g. `turn off`, `log off`, `cut off`).
+            if dict.is_english_word(&raw_lower) {
+                if let Some(prev) = prev_visible_word {
+                    let p = prev.to_lowercase();
+                    if crate::stat_lm::score_bilingual(None, Some(&p), &composed_lower, &raw_lower)
+                        > 0
+                        || (raw_lower == "off"
+                            && matches!(
+                                p.as_str(),
+                                "turn"
+                                    | "turned"
+                                    | "turning"
+                                    | "switch"
+                                    | "shut"
+                                    | "log"
+                                    | "sign"
+                                    | "cut"
+                                    | "cuts"
+                                    | "take"
+                                    | "took"
+                                    | "set"
+                                    | "put"
+                                    | "call"
+                                    | "drop"
+                                    | "kick"
+                                    | "pay"
+                                    | "paid"
+                                    | "run"
+                                    | "fall"
+                                    | "fell"
+                                    | "pull"
+                                    | "push"
+                                    | "go"
+                                    | "went"
+                                    | "get"
+                                    | "got"
+                                    | "back"
+                                    | "day"
+                                    | "days"
+                                    | "time"
+                                    | "hands"
+                                    | "far"
+                                    | "better"
+                                    | "worse"
+                                    | "right"
+                                    | "straight"
+                                    | "power"
+                                    | "toggle"
+                            ))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
         return dict.is_english_word(&raw_lower)
             || has_natural_english_double(&raw_lower)
-            || crate::bigram::has_english_compound_morphology(&raw_lower);
+            || crate::bigram::has_english_compound_morphology(&raw_lower)
+            || is_inflected_english_word(dict, &raw_lower)
+            || is_two_part_english_compound(dict, &raw_lower);
     }
 
     let vn_candidate = composed.trim_start_matches(|c: char| c.is_ascii_digit());
