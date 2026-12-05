@@ -186,6 +186,20 @@ DEV_CODE_SWITCH_SEEDS: list[tuple[str, str]] = [
     ("tìm", "list"), ("lưu", "list"), ("chạy", "host"), ("mở", "host"),
     ("xem", "host"), ("tạo", "host"), ("xóa", "host"), ("lưu", "host"),
     ("sửa", "docs"), ("xóa", "docs"), ("lưu", "docs"), ("tìm", "docs"),
+    # Modern Office / AI / DevOps / Linux code-switching
+    ("họp", "team"), ("gửi", "slack"), ("gửi", "zalo"), ("nhắn", "slack"),
+    ("nhắn", "teams"), ("mở", "notion"), ("mở", "figma"), ("mở", "jira"),
+    ("tạo", "task"), ("giao", "task"), ("đóng", "task"), ("chốt", "plan"),
+    ("chốt", "spec"), ("chốt", "deal"), ("viết", "plan"), ("viết", "spec"),
+    ("review", "code"), ("review", "pr"), ("tạo", "pr"), ("merge", "pr"),
+    ("hỏi", "claude"), ("hỏi", "gemini"), ("hỏi", "chatgpt"), ("dùng", "ollama"),
+    ("dùng", "cursor"), ("dùng", "copilot"), ("chạy", "agent"), ("tạo", "prompt"),
+    ("sửa", "prompt"), ("test", "prompt"), ("cài", "hyprland"), ("dùng", "hyprland"),
+    ("cài", "tailscale"), ("bật", "tailscale"), ("dùng", "neovim"), ("mở", "vscode"),
+    ("xem", "grafana"), ("check", "sentry"), ("deploy", "docker"), ("push", "git"),
+    ("pull", "git"), ("clone", "repo"), ("fork", "repo"), ("tạo", "repo"),
+    ("gửi", "slide"), ("mở", "slide"), ("làm", "slide"), ("xuất", "pdf"),
+    ("xuất", "excel"), ("nhập", "excel"), ("đọc", "excel"), ("sửa", "excel"),
 ]
 
 # Remove accidental VN-VN guards above from code-switch seeds
@@ -207,6 +221,20 @@ VN_COLLOQUIAL_SEEDS: list[tuple[str, str]] = [
     ("rút", "tiền"),
     ("sĩ", "quan"),
     ("thí", "nghiệm"),
+    ("chốt", "đơn"),
+    ("lên", "đơn"),
+    ("giao", "hàng"),
+    ("đặt", "hàng"),
+    ("báo", "giá"),
+    ("gửi", "lại"),
+    ("xem", "lại"),
+    ("làm", "việc"),
+    ("tăng", "ca"),
+    ("nghỉ", "phép"),
+    ("công", "tác"),
+    ("họp", "nhóm"),
+    ("nhắn", "tin"),
+    ("gọi", "điện"),
 ]
 
 
