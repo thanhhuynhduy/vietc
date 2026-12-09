@@ -1446,3 +1446,9 @@ amazon
 google
 apple
 microsoft
+fax
+fox
+jay
+maw
+wax
+wow

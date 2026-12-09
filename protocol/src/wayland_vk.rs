@@ -21,8 +21,7 @@ use crate::layout::KeyboardLayout;
 use crate::wayland_vk_keymap::char_to_vk_stroke;
 use crate::wayland_vk_keymap::{
     build_xkb_keymap_for_layout, char_to_vk_stroke_for_layout, is_layout_alpha_evdev,
-    is_numlock_keypad_keycode, is_vk_typing_or_nav_keycode, XKB_MOD_LOCK, XKB_MOD_MOD2,
-    XKB_MOD_SHIFT,
+    is_vk_typing_or_nav_keycode, VK_KEYMAP_WAKE_EVDEV, XKB_MOD_LOCK, XKB_MOD_MOD2, XKB_MOD_SHIFT,
 };
 
 #[allow(
@@ -54,6 +53,22 @@ const KEY_BACKSPACE: u32 = 14;
 const KEY_DELETE: u32 = 111;
 const KEY_LEFTSHIFT: u16 = 42;
 const KEY_RIGHTSHIFT: u16 = 54;
+const KEY_CAPSLOCK: u16 = 58;
+const KEY_NUMLOCK: u16 = 69;
+
+/// Smithay-based compositors (`COSMIC` / `niri`) share a single seat `KeyboardHandle`
+/// and `SeatHandler::led_state_changed` across `libinput` and `zwp_virtual_keyboard_v1`:
+/// routing `KEY_CAPSLOCK`/`KEY_NUMLOCK` via `WaylandVirtualKeyboard` updates hardware
+/// LEDs in 0ms without triggering a `libinput` keymap swap that wipes locked modifiers.
+fn compositor_shares_seat_leds_with_vk() -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP")
+        .ok()
+        .is_some_and(|desktop| {
+            desktop.split(':').any(|part| {
+                part.eq_ignore_ascii_case("COSMIC") || part.eq_ignore_ascii_case("niri")
+            })
+        })
+}
 
 /// Bounded Wayland roundtrip timeout so a stalled compositor or dead socket
 /// can NEVER permanently freeze `evdev_loop` (Invariant 4).
@@ -217,7 +232,9 @@ struct VkSession {
     right_shift: bool,
     caps_lock: bool,
     num_lock: bool,
+    applied_locked: u32,
     keymap_synced: bool,
+    manages_lock_keys: bool,
     layout: KeyboardLayout,
 }
 
@@ -325,11 +342,22 @@ impl WaylandVirtualKeyboard {
                 right_shift: false,
                 caps_lock: initial_caps_lock,
                 num_lock: initial_num_lock,
+                applied_locked: initial_locked,
                 keymap_synced: false,
+                manages_lock_keys: compositor_shares_seat_leds_with_vk(),
                 layout,
             }),
             healthy: AtomicBool::new(true),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_manages_lock_keys(&self, enabled: bool) {
+        let mut sess = self
+            .session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        sess.manages_lock_keys = enabled;
     }
 
     #[inline]
@@ -402,11 +430,11 @@ impl WaylandVirtualKeyboard {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let locked = sess.phys_locked();
-        if !force && locked == 0 {
+        if !force && locked == 0 && sess.applied_locked == 0 {
             return;
         }
         let depressed = sess.phys_depressed();
-        sess.vk.modifiers(depressed, 0, locked, 0);
+        sess.ensure_keymap_synced(depressed, locked);
         if sess.flush_and_drain().is_err() {
             self.healthy.store(false, Ordering::Relaxed);
         }
@@ -463,6 +491,7 @@ impl WaylandVirtualKeyboard {
                     let dep = sess.phys_depressed();
                     let lck = sess.phys_locked();
                     sess.vk.modifiers(dep, 0, lck, 0);
+                    sess.applied_locked = lck;
                     sess.keymap_synced = true;
                 }
                 0 => {
@@ -477,9 +506,48 @@ impl WaylandVirtualKeyboard {
                     let dep = sess.phys_depressed();
                     let lck = sess.phys_locked();
                     sess.vk.modifiers(dep, 0, lck, 0);
+                    sess.applied_locked = lck;
                     sess.keymap_synced = true;
                 }
                 _ => return true,
+            }
+            if sess.flush_and_drain().is_err() {
+                self.healthy.store(false, Ordering::Relaxed);
+                return false;
+            }
+            return true;
+        }
+
+        if sess.manages_lock_keys && (keycode == KEY_CAPSLOCK || keycode == KEY_NUMLOCK) {
+            match value {
+                1 => {
+                    if !sess.keymap_synced {
+                        let wake_ts = sess.next_timestamp_ms();
+                        sess.vk.key(wake_ts, VK_KEYMAP_WAKE_EVDEV, 0);
+                        sess.keymap_synced = true;
+                    }
+                    sess.set_bit(keycode, true);
+                    let ts = sess.next_timestamp_ms();
+                    sess.vk.key(ts, keycode as u32, 1);
+                    let dep = sess.phys_depressed();
+                    let lck = sess.phys_locked();
+                    sess.vk.modifiers(dep, 0, lck, 0);
+                    sess.applied_locked = lck;
+                }
+                2 => {
+                    return was_pressed_on_vk;
+                }
+                0 => {
+                    sess.set_bit(keycode, false);
+                    let ts = sess.next_timestamp_ms();
+                    sess.vk.key(ts, keycode as u32, 0);
+                    let dep = sess.phys_depressed();
+                    let lck = sess.phys_locked();
+                    sess.vk.modifiers(dep, 0, lck, 0);
+                    sess.applied_locked = lck;
+                    sess.keymap_synced = true;
+                }
+                _ => return false,
             }
             if sess.flush_and_drain().is_err() {
                 self.healthy.store(false, Ordering::Relaxed);
@@ -494,28 +562,18 @@ impl WaylandVirtualKeyboard {
 
         match value {
             1 => {
-                let needs_sync = !sess.keymap_synced;
-                let lck = sess.phys_locked();
                 let dep = sess.phys_depressed();
-                if needs_sync
-                    && ((lck & XKB_MOD_LOCK) != 0
-                        || ((lck & XKB_MOD_MOD2) != 0 && is_numlock_keypad_keycode(keycode)))
-                {
-                    // Apply CapsLock (or NumLock on keypad digits) before the key press so
-                    // compositors that honor `modifiers` immediately decode the first press.
-                    sess.vk.modifiers(dep, 0, lck, 0);
+                let lck = sess.phys_locked();
+                if !sess.keymap_synced {
+                    if dep != 0 || lck != 0 || sess.applied_locked != 0 {
+                        sess.ensure_keymap_synced(dep, lck);
+                    } else {
+                        sess.keymap_synced = true;
+                    }
                 }
                 let ts = sess.next_timestamp_ms();
                 sess.set_bit(keycode, true);
                 sess.vk.key(ts, keycode as u32, 1);
-                if needs_sync {
-                    sess.keymap_synced = true;
-                    if lck != 0 {
-                        // Also re-apply after the first key press for Smithay/COSMIC,
-                        // which resets `mods_locked` when swapping back to the VK keymap.
-                        sess.vk.modifiers(dep, 0, lck, 0);
-                    }
-                }
             }
             2 => {
                 if !was_pressed_on_vk {
@@ -528,17 +586,15 @@ impl WaylandVirtualKeyboard {
                 return true;
             }
             0 => {
+                let dep = sess.phys_depressed();
+                let lck = sess.phys_locked();
+                if !sess.keymap_synced && (dep != 0 || lck != 0 || sess.applied_locked != 0) {
+                    sess.ensure_keymap_synced(dep, lck);
+                }
                 let ts = sess.next_timestamp_ms();
                 sess.set_bit(keycode, false);
                 sess.vk.key(ts, keycode as u32, 0);
-                if !sess.keymap_synced {
-                    sess.keymap_synced = true;
-                    let lck = sess.phys_locked();
-                    if lck != 0 {
-                        let dep = sess.phys_depressed();
-                        sess.vk.modifiers(dep, 0, lck, 0);
-                    }
-                }
+                sess.keymap_synced = true;
             }
             _ => return false,
         }
@@ -580,6 +636,8 @@ impl WaylandVirtualKeyboard {
         }
         let lck = sess.phys_locked();
         sess.vk.modifiers(0, 0, lck, 0);
+        sess.applied_locked = lck;
+        sess.keymap_synced = true;
         if sess.flush_and_drain().is_err() {
             self.healthy.store(false, Ordering::Relaxed);
         }
@@ -613,6 +671,8 @@ impl WaylandVirtualKeyboard {
         let dep = sess.phys_depressed();
         let lck = sess.phys_locked();
         sess.vk.modifiers(dep, 0, lck, 0);
+        sess.applied_locked = lck;
+        sess.keymap_synced = true;
         if sess.flush_and_drain().is_err() {
             self.healthy.store(false, Ordering::Relaxed);
             return false;
@@ -694,8 +754,17 @@ impl WaylandVirtualKeyboard {
             sess.phys_locked()
         };
         let mut active_depressed = 0u32;
-        if sess.phys_depressed() != 0 || edit_locked != sess.phys_locked() {
+        let has_modified_stroke = strokes.iter().any(|s| s.modifiers != 0);
+        let needs_pre_wake = !sess.keymap_synced
+            && (edit_locked != 0
+                || sess.phys_depressed() != 0
+                || sess.applied_locked != 0
+                || (extra_deletes_after_caret == 0 && backspaces == 0 && has_modified_stroke));
+        if needs_pre_wake {
+            sess.ensure_keymap_synced(0, edit_locked);
+        } else if sess.phys_depressed() != 0 || edit_locked != sess.phys_locked() {
             sess.vk.modifiers(0, 0, edit_locked, 0);
+            sess.applied_locked = edit_locked;
         }
 
         for _ in 0..extra_deletes_after_caret {
@@ -715,6 +784,7 @@ impl WaylandVirtualKeyboard {
             let needed_depressed = stroke.modifiers;
             if needed_depressed != active_depressed {
                 sess.vk.modifiers(needed_depressed, 0, edit_locked, 0);
+                sess.applied_locked = edit_locked;
                 active_depressed = needed_depressed;
             }
             let ts = sess.next_timestamp_ms();
@@ -724,15 +794,15 @@ impl WaylandVirtualKeyboard {
         }
 
         // Restore physical Shift + CapsLock + NumLock state for subsequent pass-through keys.
-        let was_unsynced = !sess.keymap_synced;
         sess.keymap_synced = true;
         let restored_dep = sess.phys_depressed();
         let restored_lck = sess.phys_locked();
         if active_depressed != restored_dep
             || restored_lck != edit_locked
-            || (was_unsynced && restored_lck != 0)
+            || sess.applied_locked != restored_lck
         {
             sess.vk.modifiers(restored_dep, 0, restored_lck, 0);
+            sess.applied_locked = restored_lck;
         }
 
         if let Err(err) = sess.flush_and_drain() {
@@ -744,6 +814,21 @@ impl WaylandVirtualKeyboard {
 }
 
 impl VkSession {
+    /// Activate `dboard_vk` on Smithay/COSMIC compositors via an unheld
+    /// `KeyState::Released` (`0`) on `VK_KEYMAP_WAKE_EVDEV` (`VoidSymbol`)
+    /// *before* applying `modifiers`, so `update_virtual_keyboard_keymap`
+    /// never wipes `CapsLock`/`NumLock`/`Shift` on the first real keystroke.
+    #[inline]
+    fn ensure_keymap_synced(&mut self, depressed: u32, locked: u32) {
+        if !self.keymap_synced {
+            let wake_ts = self.next_timestamp_ms();
+            self.vk.key(wake_ts, VK_KEYMAP_WAKE_EVDEV, 0);
+            self.keymap_synced = true;
+        }
+        self.vk.modifiers(depressed, 0, locked, 0);
+        self.applied_locked = locked;
+    }
+
     #[inline]
     fn next_timestamp_ms(&mut self) -> u32 {
         let wall = self.started.elapsed().as_millis() as u32;

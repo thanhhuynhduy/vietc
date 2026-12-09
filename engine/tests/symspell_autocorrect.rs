@@ -698,3 +698,103 @@ fn p0_cross_coda_reduplication_multi_syllable_and_buffer_saturation_guards() {
         format!("{}aa chào ", "x".repeat(65))
     );
 }
+
+#[test]
+fn oov_three_way_collision_escape_hatches_and_three_letter_ac_guards() {
+    // 1. Tầng 1: ASCII double-key undo Auto-Restore ("les" -> "less ") supports
+    //    One-Tap Undo (`Backspace` -> "les"), clean 2nd Backspace ("le", never "lé"),
+    //    and UserDict learning so subsequent `less ` keeps `"les "`.
+    let mut engine = Engine::new(InputMethod::Telex);
+    engine.set_auto_restore(true);
+    engine.set_autocorrect(true);
+
+    let step = |eng: &mut Engine, scr: &mut String, ch: char| {
+        if ch == '\x08' {
+            match eng.process_key(ch) {
+                Some(EngineEvent::Replace(rep)) => {
+                    for _ in 0..rep.delete_before_cursor {
+                        scr.pop();
+                    }
+                    scr.push_str(&rep.insert);
+                }
+                None => {
+                    scr.pop();
+                }
+                _ => {}
+            }
+            return;
+        }
+        match eng.process_key(ch) {
+            Some(EngineEvent::Replace(rep)) => {
+                for _ in 0..rep.delete_before_cursor {
+                    scr.pop();
+                }
+                scr.push_str(&rep.insert);
+                if dboard_engine::is_flush_char(ch) {
+                    scr.push(ch);
+                }
+            }
+            None => scr.push(ch),
+            _ => {}
+        }
+    };
+
+    let mut screen = String::new();
+    for ch in "less ".chars() {
+        step(&mut engine, &mut screen, ch);
+    }
+    assert_eq!(screen, "less ");
+
+    // One-Tap Undo -> "les", then Space -> "les ", then next `less ` auto-keeps "les "!
+    step(&mut engine, &mut screen, '\x08');
+    assert_eq!(screen, "les");
+    step(&mut engine, &mut screen, ' ');
+    assert_eq!(screen, "les ");
+    for ch in "less ".chars() {
+        step(&mut engine, &mut screen, ch);
+    }
+    assert_eq!(screen, "les les ");
+
+    // Second Backspace after One-Tap Undo deletes 1 ASCII char cleanly ("mas" -> "ma", never "má").
+    let mut screen2 = String::new();
+    for ch in "mass \x08\x08".chars() {
+        step(&mut engine, &mut screen2, ch);
+    }
+    assert_eq!(screen2, "ma");
+
+    // 2. Tầng 2A: `Shift+Space` literal commit keeps screen as-is for lowercase compositions
+    //    while leaving empty buffers and held-Shift ALL_CAPS untouched.
+    let mut lit_engine = Engine::new(InputMethod::Telex);
+    lit_engine.set_auto_restore(true);
+    lit_engine.set_autocorrect(true);
+    assert!(!lit_engine.arm_literal_commit_if_lowercase_composing());
+
+    let mut lit_screen = String::new();
+    for ch in "pass".chars() {
+        step(&mut lit_engine, &mut lit_screen, ch);
+    }
+    assert_eq!(lit_screen, "pas");
+    assert!(lit_engine.arm_literal_commit_if_lowercase_composing());
+    step(&mut lit_engine, &mut lit_screen, ' ');
+    assert_eq!(lit_screen, "pas ");
+
+    for ch in "WINDOWS".chars() {
+        step(&mut lit_engine, &mut lit_screen, ch);
+    }
+    assert!(!lit_engine.arm_literal_commit_if_lowercase_composing());
+    step(&mut lit_engine, &mut lit_screen, ' ');
+    assert_eq!(lit_screen, "pas WINDOWS ");
+
+    // Dev tokens `buf`, `ast`, `asn` stay intact on double-key undo while preserving VN prose.
+    assert_eq!(
+        simulate_autocorrect("buff asst assn ddeenf buf duwj asn laans ast "),
+        "buf ast asn đền bù dự án lấn át "
+    );
+
+    // 3. Tầng 3: 3-letter English & non-VN-orthography foreign words (`ces`, `cis`, `jus`)
+    //    are never mangled by VN transposition (`fox -x-> õ`, `ces -x-> éc`, `jus -x-> ú`).
+    assert_eq!(
+        simulate_autocorrect("fox fax wax maw wow ces cis jus "),
+        "fox fax wax maw wow ces cis jus "
+    );
+}

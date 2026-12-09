@@ -812,15 +812,21 @@ pub(crate) fn apply_pending_restore_undo(
                     user_dict.record_keep_vn(&raw_keys);
                 }
             }
-            *raw_buffer = raw_keys;
-            if !is_autocorrect {
+            let ascii_literal_undo = is_autocorrect || original_vn.is_ascii();
+            if !ascii_literal_undo {
+                *raw_buffer = raw_keys;
                 replay_bamboo(bamboo, raw_buffer);
             } else {
+                *raw_buffer = if is_autocorrect {
+                    raw_keys
+                } else {
+                    original_vn.clone()
+                };
                 bamboo.reset();
             }
             *override_keep_vietnamese = true;
-            *rehydrated_word = is_autocorrect;
-            *rehydrated_ascii_only = is_autocorrect;
+            *rehydrated_word = ascii_literal_undo;
+            *rehydrated_ascii_only = ascii_literal_undo;
             (
                 restored_ascii.chars().count() + boundary_char.len_utf8().min(1),
                 original_vn,

@@ -23,6 +23,13 @@ pub(crate) const XKB_MOD_MOD2: u32 = 1 << 4;
 pub(crate) const XKB_MOD_MOD3: u32 = 1 << 5;
 pub(crate) const XKB_MOD_MOD5: u32 = 1 << 7;
 
+/// Inert XKB-safe evdev scancode (`KEY_UNKNOWN = 240`, XKB keycode `248 <= 255`)
+/// mapped to `ONE_LEVEL [ VoidSymbol ]`. Emitting an unheld `KeyState::Released` (`0`)
+/// on this scancode activates `dboard_vk` on Smithay/COSMIC compositors *before*
+/// applying `zwp_virtual_keyboard_v1.modifiers`, while Smithay absorbs the unheld
+/// release internally with zero `wl_keyboard.key` events forwarded to clients.
+pub(crate) const VK_KEYMAP_WAKE_EVDEV: u32 = 240;
+
 pub(crate) const VIETNAMESE_PAIRS: [(char, char); 67] = [
     // a & vowels
     ('à', 'À'),
@@ -173,12 +180,6 @@ pub(crate) fn char_to_vk_stroke(ch: char) -> Option<VkKeyStroke> {
     char_to_vk_stroke_for_layout(KeyboardLayout::UsQwerty, ch)
 }
 
-/// Returns `true` if `keycode` is a NumLock-dependent keypad digit or decimal
-/// key (`KEY_KP0..=KEY_KP9`, `KEY_KPDOT`, evdev `71..=73 | 75..=77 | 79..=83`).
-pub(crate) fn is_numlock_keypad_keycode(keycode: u16) -> bool {
-    matches!(keycode, 71..=73 | 75..=77 | 79..=83)
-}
-
 /// Returns `true` if `keycode` is a standard typing, editing, navigation, or
 /// Numpad key defined in our virtual-keyboard XKB keymap (excluding system
 /// modifiers and lock keys so compositor shortcuts and hardware LEDs stay
@@ -280,6 +281,7 @@ const STANDARD_KEYS: &[(&str, u32, &str, &str)] = &[
     ("DELE", 111, "ONE_LEVEL", "[ Delete ]"),
     ("LWIN", 125, "ONE_LEVEL", "[ Super_L ]"),
     ("RWIN", 126, "ONE_LEVEL", "[ Super_R ]"),
+    ("I248", 240, "ONE_LEVEL", "[ VoidSymbol ]"),
 ];
 
 fn ascii_to_xkb_keysym(ch: char) -> String {
@@ -380,12 +382,15 @@ pub(crate) fn build_xkb_keymap_for_layout(layout: KeyboardLayout) -> String {
         map[Mod5] = Level3;
         map[Shift+Mod5] = Level4;
         map[Lock+Mod5] = Level4;
+        map[Shift+Lock+Mod5] = Level4;
         map[Mod3] = Level5;
         map[Shift+Mod3] = Level6;
         map[Lock+Mod3] = Level6;
+        map[Shift+Lock+Mod3] = Level6;
         map[Mod5+Mod3] = Level7;
         map[Shift+Mod5+Mod3] = Level8;
         map[Lock+Mod5+Mod3] = Level8;
+        map[Shift+Lock+Mod5+Mod3] = Level8;
         level_name[Level1] = "1";
         level_name[Level2] = "2";
         level_name[Level3] = "3";
@@ -403,12 +408,15 @@ pub(crate) fn build_xkb_keymap_for_layout(layout: KeyboardLayout) -> String {
         map[Mod5] = Level3;
         map[Shift+Mod5] = Level4;
         map[Lock+Mod5] = Level4;
+        map[Shift+Lock+Mod5] = Level4;
         map[Mod3] = Level5;
         map[Shift+Mod3] = Level6;
         map[Lock+Mod3] = Level6;
+        map[Shift+Lock+Mod3] = Level6;
         map[Mod5+Mod3] = Level7;
         map[Shift+Mod5+Mod3] = Level8;
         map[Lock+Mod5+Mod3] = Level8;
+        map[Shift+Lock+Mod5+Mod3] = Level8;
         level_name[Level1] = "1";
         level_name[Level2] = "2";
         level_name[Level3] = "3";
@@ -817,6 +825,41 @@ mod tests {
                     assert_eq!(
                         off_len, 0,
                         "keypad {evdev_code} must emit navigation keysym (not digit) with NumLock OFF"
+                    );
+                }
+
+                // Verify inert keymap-wake keycode (`VK_KEYMAP_WAKE_EVDEV`) produces 0 UTF-8 bytes
+                // and uppercase Vietnamese levels stay intact even if `Shift+Lock` are active together.
+                st_mask(state, 0, 0, XKB_MOD_LOCK | XKB_MOD_MOD2, 0, 0, 0);
+                let mut wake_buf = [0 as c_char; 16];
+                let wake_len = st_utf8(
+                    state,
+                    VK_KEYMAP_WAKE_EVDEV + 8,
+                    wake_buf.as_mut_ptr(),
+                    wake_buf.len(),
+                );
+                assert_eq!(
+                    wake_len, 0,
+                    "VK_KEYMAP_WAKE_EVDEV must decode to VoidSymbol"
+                );
+                assert_eq!(st_led_active(state, c"Caps Lock".as_ptr()), 1);
+                assert_eq!(st_led_active(state, c"Num Lock".as_ptr()), 1);
+
+                for &(_, up) in &[('à', 'À'), ('â', 'Â'), ('đ', 'Đ')] {
+                    let stroke = char_to_vk_stroke_for_layout(layout, up).unwrap();
+                    st_mask(state, stroke.modifiers, 0, XKB_MOD_LOCK, 0, 0, 0);
+                    let mut up_buf = [0 as c_char; 16];
+                    let len = st_utf8(
+                        state,
+                        stroke.evdev_code + 8,
+                        up_buf.as_mut_ptr(),
+                        up_buf.len(),
+                    );
+                    assert!(len > 0);
+                    assert_eq!(
+                        CStr::from_ptr(up_buf.as_ptr()).to_str().unwrap(),
+                        up.to_string(),
+                        "Shift+Lock+Mod5/Mod3 must preserve uppercase Vietnamese {up}"
                     );
                 }
 

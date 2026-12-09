@@ -233,7 +233,14 @@ fn is_method_double_undo_letter(method: InputMethod, ch: char) -> bool {
     }
 }
 
-fn try_vn_transposition(chars: &[char], compose: &impl Fn(&str) -> String) -> Option<String> {
+fn try_vn_transposition(
+    chars: &[char],
+    method: InputMethod,
+    compose: &impl Fn(&str) -> String,
+) -> Option<String> {
+    if chars.len() < 4 {
+        return None;
+    }
     let mut unique: Option<String> = None;
     for i in 0..chars.len().saturating_sub(1) {
         if chars[i] == chars[i + 1] {
@@ -243,7 +250,14 @@ fn try_vn_transposition(chars: &[char], compose: &impl Fn(&str) -> String) -> Op
         swapped.swap(i, i + 1);
         let cand_raw: String = swapped.into_iter().collect();
         let cand_vn = compose(&cand_raw);
-        if is_valid_diacritic_vn_word(&cand_vn) {
+        if is_valid_diacritic_vn_word(&cand_vn)
+            && crate::ring_buffer::visible_to_canonical_raw(&cand_vn, method).is_some_and(|canon| {
+                canon.len() == cand_raw.len()
+                    || (method == InputMethod::Vni
+                        && cand_raw.contains('7')
+                        && canon.len() == cand_raw.len() + 1)
+            })
+        {
             match &unique {
                 None => unique = Some(cand_vn),
                 Some(existing) if existing == &cand_vn => {}
@@ -544,7 +558,7 @@ pub(crate) fn suggest_correction_with_context(
     // Vietnamese syllables never exceed 10 raw keys; skip expensive VN passes on long tokens.
     if chars.len() <= 10 {
         // 2. Vietnamese single adjacent key transposition (`tienegs -> tiếng`).
-        if let Some(vn) = try_vn_transposition(&chars, &compose) {
+        if let Some(vn) = try_vn_transposition(&chars, method, &compose) {
             return Some(match_casing(raw, &vn));
         }
 

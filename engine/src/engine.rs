@@ -264,6 +264,25 @@ impl Engine {
         self.auto_cap.reset();
     }
 
+    /// Arm literal commit ("keep screen text as-is", skipping Auto-Restore and
+    /// Autocorrect on the upcoming `Space`) when the user presses `Shift+Space`
+    /// at the end of a lowercase composition (`less` -> `"les "`, `test` -> `"tét "`),
+    /// leaving empty buffers and held-Shift `ALL_CAPS` words untouched.
+    pub fn arm_literal_commit_if_lowercase_composing(&mut self) -> bool {
+        if !self.raw_buffer.is_empty()
+            && self
+                .raw_buffer
+                .chars()
+                .last()
+                .is_some_and(|c| c.is_lowercase() || c.is_ascii_digit())
+        {
+            self.override_keep_vietnamese = true;
+            true
+        } else {
+            false
+        }
+    }
+
     /// Commits a user-selected candidate or next-word prediction without wiping
     /// `ring_buffer`, enabling chained next-word prediction, personal bigram
     /// learning, and Backspace rehydration.
@@ -714,7 +733,8 @@ impl Engine {
                 if should_restore {
                     let was_valid_vn = !previous.is_ascii()
                         && crate::spelling::is_valid_vietnamese_syllable(&previous);
-                    if ch == ' ' && was_valid_vn {
+                    let was_ascii_undo = previous.is_ascii() && previous != raw;
+                    if ch == ' ' && (was_valid_vn || was_ascii_undo) {
                         self.pending_restore_undo = Some(AutoRestoreUndo::SingleWord {
                             restored_ascii: raw.clone(),
                             original_vn: previous,

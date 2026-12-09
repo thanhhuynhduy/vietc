@@ -588,3 +588,49 @@ fn popup_click_pointer_absorption_guards_trailing_tap_without_hiding_real_clicks
         base + std::time::Duration::from_millis(120),
     ));
 }
+
+#[test]
+fn capslock_first_second_third_a_produces_upper_a_circumflex_and_double_upper_a() {
+    let mut key_state = evdev::AttributeSet::<evdev::KeyCode>::new();
+    let mut caps_lock = false;
+    let mut num_lock = false;
+
+    update_keyboard_state(
+        &mut key_state,
+        &mut caps_lock,
+        &mut num_lock,
+        evdev::KeyCode::KEY_CAPSLOCK,
+        1,
+    );
+    update_keyboard_state(
+        &mut key_state,
+        &mut caps_lock,
+        &mut num_lock,
+        evdev::KeyCode::KEY_CAPSLOCK,
+        0,
+    );
+    assert!(caps_lock);
+
+    let k1 = translated_key(&key_state, caps_lock, evdev::KeyCode::KEY_A);
+    assert_eq!(k1, 'A');
+    assert_eq!(
+        simulate_grabbed_telex(&physical_stream(&k1.to_string())),
+        "A"
+    );
+    assert_eq!(simulate_grabbed_telex(&physical_stream("AA")), "Â");
+    assert_eq!(simulate_grabbed_telex(&physical_stream("AAA")), "AA");
+}
+
+#[test]
+fn hardware_led_grounding_skips_stale_led_during_rapid_double_tap() {
+    let base = std::time::Instant::now();
+    assert!(should_ground_lock_from_hardware_led(None, base));
+    assert!(!should_ground_lock_from_hardware_led(
+        Some(base),
+        base + std::time::Duration::from_millis(25),
+    ));
+    assert!(should_ground_lock_from_hardware_led(
+        Some(base),
+        base + std::time::Duration::from_millis(100),
+    ));
+}

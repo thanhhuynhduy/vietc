@@ -522,7 +522,7 @@ pub(crate) fn should_restore_word_decision(
 
     if composed.is_ascii() {
         let composed_lower = composed.to_lowercase();
-        if dict.is_english_word(&composed_lower) {
+        if dict.is_english_word(&composed_lower) || is_tech_token(&composed_lower) {
             // Telex/VNI double-key undo already produced a valid English word
             // (`as`, `of`, `case`, `user`, `more`, `base`, `his`, ...). Respect
             // the user's deliberate undo unless `raw` is also a valid English
@@ -653,6 +653,8 @@ pub fn is_tech_token(raw_lower: &str) -> bool {
             | "dev"
             | "def"
             | "buf"
+            | "ast"
+            | "asn"
             | "cur"
             | "ver"
             | "dir"

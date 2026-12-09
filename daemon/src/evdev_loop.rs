@@ -49,6 +49,18 @@ fn absorb_trailing_popup_pointer_activity(
     is_trailing_popup_tap
 }
 
+/// Only ground `global_caps_lock` / `global_num_lock` from kernel `EVIOCGLED` when
+/// any prior lock-key roundtrip through the compositor has settled (`>= 100ms`),
+/// so a rapid double-tap (`< 100ms`) never reads stale pre-toggle LED state.
+#[inline]
+fn should_ground_lock_from_hardware_led(
+    last_lock_key_at: Option<std::time::Instant>,
+    now: std::time::Instant,
+) -> bool {
+    last_lock_key_at
+        .is_none_or(|t| now.saturating_duration_since(t) >= std::time::Duration::from_millis(100))
+}
+
 fn clear_omnibox_shield(
     injector: &dyn dboard_protocol::inject::KeyInjector,
     shared_focus: &SharedFocusSnapshot,
@@ -414,27 +426,31 @@ pub fn run_with_evdev(
 
         if poll_ret == 0 {
             focus_sync.sync_on_idle(daemon, &*injector, &shared_focus);
-            // Zero-sleep post-uinput NumLock self-heal (COSMIC/Smithay):
+            // Zero-sleep post-uinput CapsLock/NumLock self-heal (COSMIC/Smithay):
             // If `libinput` processed a `/dev/uinput` event after our immediate
-            // `vk.modifiers` call and reset `mods_locked` to 0, re-apply NumLock
-            // once `/dev/uinput` has settled on the 50ms idle tick.
-            if global_num_lock
+            // `vk.modifiers` call and reset `mods_locked` to 0, re-apply locked
+            // modifiers once `/dev/uinput` has settled on the 50ms idle tick.
+            if (global_num_lock || global_caps_lock)
                 && !daemon.is_current_app_bypassed()
                 && !device_states.iter().any(|st| is_modifier_pressed(&st.keys))
             {
                 let now = std::time::Instant::now();
-                let lock_settled = last_lock_key_at
-                    .is_none_or(|t| now.duration_since(t) >= std::time::Duration::from_millis(100));
+                let lock_settled = should_ground_lock_from_hardware_led(last_lock_key_at, now);
                 let resync_ready = last_numlock_resync_at
                     .is_none_or(|t| now.duration_since(t) >= std::time::Duration::from_millis(200));
-                if lock_settled
-                    && resync_ready
+                let num_led_dropped = global_num_lock
                     && devices.iter().any(|(d, _)| {
                         d.supported_leds()
                             .is_some_and(|leds| leds.contains(evdev::LedCode::LED_NUML))
                     })
-                    && !devices.iter().any(|(d, _)| is_num_lock_on(d))
-                {
+                    && !devices.iter().any(|(d, _)| is_num_lock_on(d));
+                let caps_led_dropped = global_caps_lock
+                    && devices.iter().any(|(d, _)| {
+                        d.supported_leds()
+                            .is_some_and(|leds| leds.contains(evdev::LedCode::LED_CAPSL))
+                    })
+                    && !devices.iter().any(|(d, _)| is_caps_lock_on(d));
+                if lock_settled && resync_ready && (num_led_dropped || caps_led_dropped) {
                     last_numlock_resync_at = Some(now);
                     injector.sync_locked_modifiers();
                 }
@@ -572,8 +588,13 @@ pub fn run_with_evdev(
                     key,
                     evdev::KeyCode::KEY_CAPSLOCK | evdev::KeyCode::KEY_NUMLOCK
                 ) {
-                    last_lock_key_at = Some(std::time::Instant::now());
-                    if value == 1 && !is_modifier_pressed(&dev_key_state) {
+                    let now = std::time::Instant::now();
+                    let prev_lock_settled =
+                        should_ground_lock_from_hardware_led(last_lock_key_at, now);
+                    if value == 1 {
+                        last_lock_key_at = Some(now);
+                    }
+                    if value == 1 && prev_lock_settled && !is_modifier_pressed(&dev_key_state) {
                         // Ground the toggle on the actual hardware LED state so a
                         // compositor-side lock reset can never permanently invert
                         // `dboard`'s tracked NumLock/CapsLock against the desktop.
@@ -697,24 +718,34 @@ pub fn run_with_evdev(
                 }
 
                 if !daemon.app_state.is_password_active()
+                    && value != 2
                     && matches!(
                         key,
                         evdev::KeyCode::KEY_CAPSLOCK
+                            | evdev::KeyCode::KEY_NUMLOCK
                             | evdev::KeyCode::KEY_LEFTSHIFT
                             | evdev::KeyCode::KEY_RIGHTSHIFT
                     )
                 {
-                    let trace_index = CAPS_SHIFT_TRACE_COUNT.fetch_add(1, Ordering::Relaxed);
-                    if trace_index < CAPS_SHIFT_TRACE_LIMIT {
+                    let is_lock_key = matches!(
+                        key,
+                        evdev::KeyCode::KEY_CAPSLOCK | evdev::KeyCode::KEY_NUMLOCK
+                    );
+                    let trace_index = if is_lock_key {
+                        CAPS_SHIFT_TRACE_COUNT.load(Ordering::Relaxed)
+                    } else {
+                        CAPS_SHIFT_TRACE_COUNT.fetch_add(1, Ordering::Relaxed)
+                    };
+                    if is_lock_key || trace_index < CAPS_SHIFT_TRACE_LIMIT {
                         let action = match value {
                             0 => "release",
                             1 => "press",
-                            2 => "repeat",
                             _ => "unknown",
                         };
                         log_info(&format!(
-                            "[dboard] keyboard-state trace={trace_index} device={i} key={key:?} action={action} value={value} caps_led={} left_shift={} right_shift={}",
+                            "[dboard] keyboard-state trace={trace_index} device={i} key={key:?} action={action} value={value} caps_led={} num_led={} left_shift={} right_shift={}",
                             global_caps_lock,
+                            global_num_lock,
                             key_state.contains(evdev::KeyCode::KEY_LEFTSHIFT),
                             key_state.contains(evdev::KeyCode::KEY_RIGHTSHIFT),
                         ));
@@ -1028,6 +1059,11 @@ pub fn run_with_evdev(
                                 focus_sync.last_focus_generation,
                                 ch,
                             );
+                            let shift_held = is_modifier_held_shift(&key_state);
+                            let literal_shift_space = key == evdev::KeyCode::KEY_SPACE
+                                && shift_held
+                                && daemon.engine.is_enabled()
+                                && daemon.engine.arm_literal_commit_if_lowercase_composing();
                             let buf_before = daemon.engine.buffer().chars().count();
                             let commands = daemon.process_key(ch);
                             if !commands.is_empty() {
@@ -1061,7 +1097,7 @@ pub fn run_with_evdev(
 
                                 if tx_ok && !injector.has_uncertain_edit() {
                                     if key == evdev::KeyCode::KEY_SPACE
-                                        && !is_modifier_held_shift(&key_state)
+                                        && (!shift_held || literal_shift_space)
                                         && daemon.engine.is_enabled()
                                     {
                                         let _ = injector.send_char(' ');
@@ -1093,7 +1129,7 @@ pub fn run_with_evdev(
                                 // unless the browser emits a fresh TextSelectionChanged for it.
                                 clear_omnibox_shield(&*injector, &shared_focus);
                                 if key == evdev::KeyCode::KEY_SPACE
-                                    && !is_modifier_held_shift(&key_state)
+                                    && (!shift_held || literal_shift_space)
                                     && daemon.engine.is_enabled()
                                 {
                                     let _ = injector.send_char(' ');

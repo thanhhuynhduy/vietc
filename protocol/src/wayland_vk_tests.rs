@@ -153,6 +153,7 @@ fn wire_virtual_keyboard_uploads_keymap_and_emits_atomic_vietnamese_replacement(
     assert_eq!(
         key_ops,
         vec![
+            (VK_KEYMAP_WAKE_EVDEV, 0),
             (30, 1),
             (30, 0),
             (KEY_DELETE, 1),
@@ -324,16 +325,17 @@ fn numlock_restored_across_uinput_and_vk_keymap_transitions() {
     let conn = Connection::from_socket(client).unwrap();
     let vk = WaylandVirtualKeyboard::from_connection(conn, false, true).unwrap();
 
-    // 1. First VK key activates the virtual keymap on Smithay/COSMIC -> must re-apply NumLock after key.
+    // 1. First VK key wakes the virtual keymap via `VK_KEYMAP_WAKE_EVDEV` and applies NumLock *before* key 30.
     assert!(vk.send_key_event(30, 1, false));
     assert!(vk.send_key_event(30, 0, false));
 
     // 2. Simulate uinput activity (e.g., Alt+Tab or Ctrl+Space) swapping compositor back to system keymap,
-    //    then releasing last modifier -> sync_locked_modifiers(false) restores NumLock.
+    //    then releasing last modifier -> sync_locked_modifiers(false) wakes keymap and restores NumLock.
     vk.mark_uinput_activity();
     vk.sync_locked_modifiers(false);
 
-    // 3. Subsequent VK ASCII replacement (e.g., Space) re-activates VK keymap -> must restore NumLock again.
+    // 3. Another uinput event followed by VK ASCII replacement (`backspaces = 0`) wakes keymap before Space.
+    vk.mark_uinput_activity();
     vk.replace_text(0, 0, " ").unwrap();
     drop(vk);
 
@@ -352,9 +354,9 @@ fn numlock_restored_across_uinput_and_vk_keymap_transitions() {
         mod_events.iter().all(|&(_, locked)| locked == XKB_MOD_MOD2),
         "All modifier updates must preserve XKB_MOD_MOD2 (NumLock): {mod_events:?}"
     );
-    // The first NumLock restore must come AFTER the first key press (so it runs after Smithay's set_keymap_from_string).
-    assert_eq!(events[0], ("key", 30, 1));
+    assert_eq!(events[0], ("key", VK_KEYMAP_WAKE_EVDEV, 0));
     assert_eq!(events[1], ("mod", 0, XKB_MOD_MOD2));
+    assert_eq!(events[2], ("key", 30, 1));
 }
 
 #[test]
@@ -482,7 +484,229 @@ fn capslock_modifier_is_emitted_before_first_vk_key_after_uinput_activity() {
     drop(vk);
 
     let events = server_thread.join().unwrap();
-    assert_eq!(events[0], ("mod", 0, XKB_MOD_LOCK));
-    assert_eq!(events[1], ("key", 30, 1));
-    assert_eq!(events[2], ("mod", 0, XKB_MOD_LOCK));
+    assert_eq!(events[0], ("key", VK_KEYMAP_WAKE_EVDEV, 0));
+    assert_eq!(events[1], ("mod", 0, XKB_MOD_LOCK));
+    assert_eq!(events[2], ("key", 30, 1));
+    assert_eq!(events[3], ("key", 30, 0));
+}
+
+/// Faithful model of `cosmic-comp` (`VirtualKeyboardHandler` + `update_virtual_keyboard_keymap`
+/// + Smithay `KbdInternal::key_input`):
+/// - `VirtualKeyboardSpecialEvent::Modifiers` sets `(depressed, locked)` WITHOUT activating VK keymap.
+/// - Any `InputEvent::Keyboard` (`"key"`) first runs `update_virtual_keyboard_keymap`: if VK keymap
+///   was inactive (`false`), `set_keymap_from_keymap_file` activates it and resets `(depressed, locked)` to `(0, 0)`.
+/// - Unheld `KeyState::Released` (`state == 0`) is absorbed (`return (false, false, false)`), forwarding nothing.
+#[derive(Default)]
+struct SmithayVkSimulator {
+    vk_keymap_active: bool,
+    depressed: u32,
+    locked: u32,
+    pressed: std::collections::HashSet<u32>,
+    forwarded_keys: Vec<(u32, u32, u32, u32)>, // (key, state, depressed, locked)
+}
+
+impl SmithayVkSimulator {
+    fn on_uinput_activity(&mut self) {
+        self.vk_keymap_active = false;
+        self.depressed = 0;
+        self.locked = 0;
+    }
+
+    fn feed(&mut self, kind: &str, a: u32, b: u32) {
+        match kind {
+            "mod" => {
+                self.depressed = a;
+                self.locked = b;
+            }
+            "key" => {
+                if !self.vk_keymap_active {
+                    self.vk_keymap_active = true;
+                    self.depressed = 0;
+                    self.locked = 0;
+                }
+                if b == 1 {
+                    if self.pressed.insert(a) {
+                        if a == u32::from(KEY_CAPSLOCK) {
+                            self.locked ^= XKB_MOD_LOCK;
+                        } else if a == u32::from(KEY_NUMLOCK) {
+                            self.locked ^= XKB_MOD_MOD2;
+                        }
+                        self.forwarded_keys
+                            .push((a, b, self.depressed, self.locked));
+                    }
+                } else if b == 0 && self.pressed.remove(&a) {
+                    self.forwarded_keys
+                        .push((a, b, self.depressed, self.locked));
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[test]
+fn cosmic_smithay_first_key_after_capslock_and_numlock_never_misses_lock_state() {
+    let (client, mut server) = UnixStream::pair().unwrap();
+    client.set_nonblocking(true).unwrap();
+    server
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    server
+        .set_write_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+
+    let server_thread = thread::spawn(move || {
+        let (_, _, reg_args) = read_msg(&mut server);
+        let registry_id = u32_ne(&reg_args);
+        let (_, _, sync1_args) = read_msg(&mut server);
+        let sync1_id = u32_ne(&sync1_args);
+
+        let mut seat_global = 10u32.to_ne_bytes().to_vec();
+        seat_global.extend(wl_string("wl_seat"));
+        seat_global.extend(7u32.to_ne_bytes());
+        send_event(&mut server, registry_id, 0, &seat_global);
+
+        let mut vk_global = 20u32.to_ne_bytes().to_vec();
+        vk_global.extend(wl_string("zwp_virtual_keyboard_manager_v1"));
+        vk_global.extend(1u32.to_ne_bytes());
+        send_event(&mut server, registry_id, 0, &vk_global);
+
+        send_event(&mut server, sync1_id, 0, &1u32.to_ne_bytes());
+        send_event(&mut server, 1, 1, &sync1_id.to_ne_bytes());
+
+        let _ = read_msg(&mut server);
+        let _ = read_msg(&mut server);
+        let (_, _, create_args) = read_msg(&mut server);
+        let vk_id = u32_ne(&create_args[4..]);
+        let _ = read_msg(&mut server);
+        let _ = read_msg(&mut server);
+        let (_, _, sync2_args) = read_msg(&mut server);
+        let sync2_id = u32_ne(&sync2_args);
+        send_event(&mut server, sync2_id, 0, &2u32.to_ne_bytes());
+        send_event(&mut server, 1, 1, &sync2_id.to_ne_bytes());
+
+        let mut batches: Vec<Vec<(&'static str, u32, u32)>> = vec![Vec::new()];
+        loop {
+            let (obj, op, args) = read_msg(&mut server);
+            if obj == vk_id && op == 3 {
+                break;
+            }
+            if obj == vk_id && op == 1 {
+                let key = u32_ne(&args[4..]);
+                let state = u32_ne(&args[8..]);
+                batches.last_mut().unwrap().push(("key", key, state));
+                // Sentinel: F12 release separates uinput-reset phases in this test.
+                if key == 88 && state == 0 {
+                    batches.push(Vec::new());
+                }
+            } else if obj == vk_id && op == 2 {
+                batches.last_mut().unwrap().push((
+                    "mod",
+                    u32_ne(&args[0..4]),
+                    u32_ne(&args[8..12]),
+                ));
+            }
+        }
+        batches
+    });
+
+    let conn = Connection::from_socket(client).unwrap();
+    let vk = WaylandVirtualKeyboard::from_connection(conn, false, false).unwrap();
+    vk.set_manages_lock_keys(true);
+
+    // Phase 0: Turn CapsLock ON via VK -> 1st 'A' (30), Turn NumLock ON via VK -> 1st KP1 (79),
+    // then turn CapsLock OFF while keeping NumLock ON -> 1st 'a' (30) + KP1 (79).
+    vk.set_caps_lock(true);
+    assert!(vk.send_key_event(KEY_CAPSLOCK, 1, false));
+    assert!(vk.send_key_event(KEY_CAPSLOCK, 2, false)); // repeat absorbed
+    assert!(vk.send_key_event(KEY_CAPSLOCK, 0, false));
+    assert!(vk.send_key_event(30, 1, false));
+    assert!(vk.send_key_event(30, 0, false));
+
+    vk.set_num_lock(true);
+    assert!(vk.send_key_event(KEY_NUMLOCK, 1, false));
+    assert!(vk.send_key_event(KEY_NUMLOCK, 0, false));
+    assert!(vk.send_key_event(79, 1, false));
+    assert!(vk.send_key_event(79, 0, false));
+
+    vk.set_caps_lock(false);
+    assert!(vk.send_key_event(KEY_CAPSLOCK, 1, false));
+    assert!(vk.send_key_event(KEY_CAPSLOCK, 0, false));
+    assert!(vk.send_key_event(30, 1, false));
+    assert!(vk.send_key_event(30, 0, false));
+    assert!(vk.send_key_event(79, 1, false));
+    assert!(vk.send_key_event(79, 0, false));
+    // Phase separator
+    assert!(vk.send_key_event(88, 1, false));
+    assert!(vk.send_key_event(88, 0, false));
+
+    // Phase 1: After `/dev/uinput` activity (e.g. Alt+Tab / Ctrl+C), both CapsLock & NumLock are ON:
+    // the VERY FIRST 'A' (30), VERY FIRST KP1 (79), and `replace_text(0, 0, "Xin")` must all preserve
+    // exact lock/shift modifiers with zero wake-key leak to clients.
+    vk.set_caps_lock(true);
+    vk.mark_uinput_activity();
+    assert!(vk.send_key_event(30, 1, false));
+    assert!(vk.send_key_event(30, 0, false));
+    vk.mark_uinput_activity();
+    assert!(vk.send_key_event(79, 1, false));
+    assert!(vk.send_key_event(79, 0, false));
+    vk.set_caps_lock(false);
+    vk.mark_uinput_activity();
+    vk.replace_text(0, 0, "X").unwrap();
+    drop(vk);
+
+    let batches = server_thread.join().unwrap();
+    let mut sim = SmithayVkSimulator::default();
+    for &(kind, a, b) in &batches[0] {
+        sim.feed(kind, a, b);
+    }
+    // Never leaks VK_KEYMAP_WAKE_EVDEV to focused clients!
+    assert!(sim
+        .forwarded_keys
+        .iter()
+        .all(|&(k, _, _, _)| k != VK_KEYMAP_WAKE_EVDEV));
+
+    let p0_presses: Vec<(u32, u32)> = sim
+        .forwarded_keys
+        .iter()
+        .filter(|&&(k, st, _, _)| st == 1 && matches!(k, 30 | 79))
+        .map(|&(k, _, _, lck)| (k, lck))
+        .collect();
+    assert_eq!(
+        p0_presses,
+        vec![
+            (30, XKB_MOD_LOCK), // 1st 'A' right after CapsLock ON -> Lock ACTIVE!
+            (79, XKB_MOD_LOCK | XKB_MOD_MOD2), // 1st KP1 right after NumLock ON -> NumLock+Caps ACTIVE!
+            (30, XKB_MOD_MOD2), // 1st 'a' right after CapsLock OFF -> Caps OFF, NumLock preserved!
+            (79, XKB_MOD_MOD2), // KP1 still has NumLock ON!
+        ]
+    );
+
+    // Simulate uinput resets before each event group in Phase 1
+    sim.forwarded_keys.clear();
+    for &(kind, a, b) in &batches[1] {
+        if kind == "key" && a == VK_KEYMAP_WAKE_EVDEV && b == 0 {
+            sim.on_uinput_activity();
+        }
+        sim.feed(kind, a, b);
+    }
+    assert!(sim
+        .forwarded_keys
+        .iter()
+        .all(|&(k, _, _, _)| k != VK_KEYMAP_WAKE_EVDEV));
+    let x_stroke = char_to_vk_stroke('X').unwrap();
+    let p1_presses: Vec<(u32, u32, u32)> = sim
+        .forwarded_keys
+        .iter()
+        .filter(|&&(_, st, _, _)| st == 1)
+        .map(|&(k, _, dep, lck)| (k, dep, lck))
+        .collect();
+    assert_eq!(
+        p1_presses,
+        vec![
+            (30, 0, XKB_MOD_LOCK | XKB_MOD_MOD2), // 1st 'A' after uinput -> Lock+NumLock ACTIVE!
+            (79, 0, XKB_MOD_LOCK | XKB_MOD_MOD2), // 1st KP1 after uinput -> Lock+NumLock ACTIVE!
+            (x_stroke.evdev_code, XKB_MOD_SHIFT, XKB_MOD_MOD2), // `replace_text(0, 0, "X")` -> Shift+NumLock ACTIVE!
+        ]
+    );
 }
