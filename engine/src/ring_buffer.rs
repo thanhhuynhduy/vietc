@@ -122,6 +122,33 @@ impl CommittedRingBuffer {
         self.entries.pop_back()
     }
 
+    /// Format recent committed words for an explicit user-triggered `BUG-MARKER`
+    /// diagnostic snapshot (never called on the normal typing fast path).
+    pub(crate) fn format_recent_entries(&self) -> String {
+        let mut out = String::new();
+        for (idx, entry) in self.entries.iter().enumerate() {
+            if idx > 0 {
+                out.push_str(", ");
+            }
+            let ctx = match entry.committed_context {
+                LanguageContext::Vietnamese => "VN",
+                LanguageContext::English => "EN",
+                LanguageContext::None => "None",
+            };
+            let raw_esc: String = entry.raw_keys.escape_debug().collect();
+            let vis_esc: String = entry.visible_word.escape_debug().collect();
+            out.push_str(&format!("\"{raw_esc}\"->\"{vis_esc}\"({ctx}"));
+            if entry.was_auto_restored {
+                out.push_str(",restore");
+            }
+            if entry.user_override_vn {
+                out.push_str(",keep_vn");
+            }
+            out.push(')');
+        }
+        out
+    }
+
     pub(crate) fn on_backspace_when_idle(&mut self) -> BackspaceAcrossBoundary {
         let Some(last) = self.entries.back_mut() else {
             return BackspaceAcrossBoundary::Empty;

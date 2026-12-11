@@ -146,6 +146,26 @@ pub fn is_toggle_combination_state(
     }
 }
 
+/// Explicit user-triggered diagnostic hotkey (`Ctrl+Alt+Shift+B`) that records
+/// a single `BUG-MARKER` snapshot into `dboard.log` without interrupting typing.
+pub fn is_bug_marker_shortcut(
+    key: evdev::KeyCode,
+    key_state: &evdev::AttributeSet<evdev::KeyCode>,
+) -> bool {
+    if key != evdev::KeyCode::KEY_B {
+        return false;
+    }
+    let ctrl = key_state.contains(evdev::KeyCode::KEY_LEFTCTRL)
+        || key_state.contains(evdev::KeyCode::KEY_RIGHTCTRL);
+    let alt = key_state.contains(evdev::KeyCode::KEY_LEFTALT)
+        || key_state.contains(evdev::KeyCode::KEY_RIGHTALT);
+    let shift = key_state.contains(evdev::KeyCode::KEY_LEFTSHIFT)
+        || key_state.contains(evdev::KeyCode::KEY_RIGHTSHIFT);
+    let meta = key_state.contains(evdev::KeyCode::KEY_LEFTMETA)
+        || key_state.contains(evdev::KeyCode::KEY_RIGHTMETA);
+    ctrl && alt && shift && !meta
+}
+
 /// Handle KeyUp (`value == 0`) and KeyRepeat (`value == 2`) for keys previously
 /// consumed on KeyDown (e.g., toggle chord keys, Telex transform triggers, or
 /// atomic Space). Must run before modifier-passthrough so releasing a consumed
@@ -510,5 +530,24 @@ mod tests {
         assert!(caps);
         update_keyboard_state(&mut ks, &mut caps, &mut num, evdev::KeyCode::KEY_NUMLOCK, 1);
         assert!(num);
+    }
+
+    #[test]
+    fn bug_marker_shortcut_matches_only_ctrl_alt_shift_b_without_meta() {
+        let mut ks = evdev::AttributeSet::<evdev::KeyCode>::new();
+        ks.insert(evdev::KeyCode::KEY_LEFTCTRL);
+        ks.insert(evdev::KeyCode::KEY_LEFTALT);
+        ks.insert(evdev::KeyCode::KEY_LEFTSHIFT);
+        assert!(is_bug_marker_shortcut(evdev::KeyCode::KEY_B, &ks));
+        assert!(!is_bug_marker_shortcut(evdev::KeyCode::KEY_A, &ks));
+
+        // Meta held must not trigger
+        ks.insert(evdev::KeyCode::KEY_LEFTMETA);
+        assert!(!is_bug_marker_shortcut(evdev::KeyCode::KEY_B, &ks));
+        ks.remove(evdev::KeyCode::KEY_LEFTMETA);
+
+        // Missing Shift must not trigger
+        ks.remove(evdev::KeyCode::KEY_LEFTSHIFT);
+        assert!(!is_bug_marker_shortcut(evdev::KeyCode::KEY_B, &ks));
     }
 }

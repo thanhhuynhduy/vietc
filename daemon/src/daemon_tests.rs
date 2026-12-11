@@ -507,3 +507,69 @@ fn reload_config_reevaluates_engine_enabled_for_active_app() {
         "reload_config must re-enable VN immediately when active app is removed from english_apps"
     );
 }
+
+#[test]
+fn bug_marker_records_recent_words_and_respects_password_terminal_and_bypass_guards() {
+    let mut cfg = Config {
+        start_enabled: true,
+        input_method: "telex".into(),
+        ..Default::default()
+    };
+    cfg.app_state.enabled = true;
+    cfg.app_state.bypass_apps = vec!["steam_app".into()];
+    cfg.app_state.terminal_apps = vec!["alacritty".into()];
+    cfg.password_detection.enabled = true;
+    cfg.password_detection.password_apps = vec!["bitwarden".into()];
+
+    let mut daemon = Daemon::new(
+        cfg,
+        PathBuf::from("/tmp/dboard-bug-marker-test.toml"),
+        Arc::new(AtomicBool::new(true)),
+    );
+
+    // 1. Normal app: captures recent committed words + active composing word + lock states.
+    daemon.check_app_change_with("microsoft-edge".into());
+    for ch in "xin chaof system ".chars() {
+        let _ = daemon.process_key(ch);
+    }
+    for ch in "vieet".chars() {
+        let _ = daemon.process_key(ch);
+    }
+    let line = daemon
+        .format_bug_marker(false, true, "us")
+        .expect("normal app must produce BUG-MARKER");
+    assert!(line.contains("[dboard] BUG-MARKER"), "{line}");
+    assert!(line.contains("app=\"microsoft-edge\""), "{line}");
+    assert!(line.contains("caps=false num=true"), "{line}");
+    assert!(line.contains("raw=\"vieet\" vis=\"viêt\""), "{line}");
+    assert!(line.contains("\"chaof\"->\"chào\"(VN)"), "{line}");
+    assert!(
+        line.contains("\"system\"->\"system\"(EN,restore)"),
+        "{line}"
+    );
+
+    // 2. Password app: returns None (nothing written to log).
+    daemon.check_app_change_with("bitwarden".into());
+    assert!(daemon.app_state.check_password_field());
+    assert!(daemon.format_bug_marker(false, true, "us").is_none());
+
+    // 3. Bypassed app: returns None.
+    daemon.check_app_change_with("steam_app".into());
+    assert!(!daemon.app_state.check_password_field());
+    assert!(daemon.format_bug_marker(false, true, "us").is_none());
+
+    // 4. Non-password terminal: keeps metadata, redacts typed text.
+    daemon.check_app_change_with("alacritty".into());
+    assert!(!daemon.app_state.check_password_field());
+    for ch in "secretcmd".chars() {
+        let _ = daemon.process_key(ch);
+    }
+    let term_line = daemon
+        .format_bug_marker(true, true, "us")
+        .expect("normal terminal should emit redacted metadata marker");
+    assert!(
+        term_line.contains("snapshot=<redacted:terminal>"),
+        "{term_line}"
+    );
+    assert!(!term_line.contains("secretcmd"), "{term_line}");
+}

@@ -647,6 +647,45 @@ impl Daemon {
         self.app_state.is_current_app_bypassed()
     }
 
+    /// Build a single-line `BUG-MARKER` diagnostic record on explicit hotkey press.
+    /// Returns `None` in password fields, active PTY no-echo sessions (`sudo`/`ssh`),
+    /// or bypassed apps; redacts typed text inside normal terminals.
+    pub fn format_bug_marker(
+        &self,
+        caps_lock: bool,
+        num_lock: bool,
+        layout: &str,
+    ) -> Option<String> {
+        if self.app_state.is_password_active()
+            || self.is_current_app_bypassed()
+            || crate::password_detector::cached_pty_no_echo()
+        {
+            return None;
+        }
+        let app_esc: String = self.app_state.current_app().escape_debug().collect();
+        let snapshot = if self.app_state.is_terminal_app() {
+            "snapshot=<redacted:terminal>".to_string()
+        } else {
+            self.engine.diagnostic_snapshot()
+        };
+        Some(format!(
+            "[dboard] BUG-MARKER app=\"{app_esc}\" enabled={} method={} layout={layout} caps={caps_lock} num={num_lock} {snapshot}",
+            self.engine.is_enabled(),
+            self.app_state.effective_method(),
+        ))
+    }
+
+    /// Emit a user-requested `BUG-MARKER` line to `dboard.log` + journald and show
+    /// a brief non-blocking OSD confirmation. Returns `true` if the marker was recorded.
+    pub fn record_bug_marker(&self, caps_lock: bool, num_lock: bool, layout: &str) -> bool {
+        let Some(line) = self.format_bug_marker(caps_lock, num_lock, layout) else {
+            return false;
+        };
+        log_info(&line);
+        show_osd("Dboard", "Bug marker saved to log");
+        true
+    }
+
     pub fn replay_reset(&mut self) {
         self.event_store.clear();
         self.screen_output.clear();

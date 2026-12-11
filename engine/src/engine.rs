@@ -981,4 +981,16 @@ impl Engine {
             self.last_transition,
         )
     }
+
+    /// Format a single-line diagnostic snapshot of the current word and recent
+    /// committed words for an explicit user-triggered `BUG-MARKER` hotkey.
+    pub fn diagnostic_snapshot(&self) -> String {
+        let raw_esc: String = self.raw_buffer.escape_debug().collect();
+        let vis_esc: String = self.visible_output().escape_debug().collect();
+        let recent = self.ring_buffer.format_recent_entries();
+        format!(
+            "raw=\"{raw_esc}\" vis=\"{vis_esc}\" boundary={:?} last_tx={:?} ctx={:?} recent=[{recent}]",
+            self.boundary, self.last_transition, self.prev_context
+        )
+    }
 }

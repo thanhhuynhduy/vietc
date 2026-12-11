@@ -12,9 +12,10 @@ use crate::display;
 #[cfg(test)]
 use crate::event::key_to_char_with_case;
 use crate::event::{
-    consume_released_or_repeated_key, is_caps_lock_on, is_flush_char, is_modifier_held_shift,
-    is_modifier_pressed, is_navigation_or_control_key, is_num_lock_on, is_toggle_combination_state,
-    is_toggle_key, is_vn_control_key, key_to_char_with_layout, update_keyboard_state,
+    consume_released_or_repeated_key, is_bug_marker_shortcut, is_caps_lock_on, is_flush_char,
+    is_modifier_held_shift, is_modifier_pressed, is_navigation_or_control_key, is_num_lock_on,
+    is_toggle_combination_state, is_toggle_key, is_vn_control_key, key_to_char_with_layout,
+    update_keyboard_state,
 };
 use crate::focus::SharedFocusSnapshot;
 use crate::inject::{create_injector_with_locks_and_layout, execute_commands};
@@ -778,6 +779,18 @@ pub fn run_with_evdev(
                     continue;
                 }
 
+                if value == 1
+                    && is_bug_marker_shortcut(key, &key_state)
+                    && daemon.record_bug_marker(
+                        global_caps_lock,
+                        global_num_lock,
+                        active_layout.as_str(),
+                    )
+                {
+                    consumed_keys.insert(keycode);
+                    continue;
+                }
+
                 if value == 1 && daemon.config.deduplicate_keys && !injector.has_uncertain_edit() {
                     let is_nav_or_mod = matches!(
                         keycode,
@@ -961,6 +974,8 @@ pub fn run_with_evdev(
                                     | evdev::KeyCode::KEY_RIGHTALT
                                     | evdev::KeyCode::KEY_LEFTMETA
                                     | evdev::KeyCode::KEY_RIGHTMETA
+                                    | evdev::KeyCode::KEY_LEFTSHIFT
+                                    | evdev::KeyCode::KEY_RIGHTSHIFT
                             )
                         {
                             // If Alt was suppressed by a prior Alt+1/2/3 candidate selection
