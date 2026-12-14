@@ -604,6 +604,13 @@ impl AppStateManager {
             }
         }
 
+        // Terminal emulators default to English mode so shell commands and
+        // numeric arguments never trigger accidental Vietnamese diacritics;
+        // users can still toggle Vietnamese on demand with Ctrl+Space.
+        if self.is_terminal_app() {
+            return false;
+        }
+
         // Default: enabled
         true
     }
@@ -828,6 +835,20 @@ mod remote_bypass_tests {
                 !state.is_current_app_bypassed(),
                 "{class} must not be bypassed"
             );
+        }
+    }
+
+    #[test]
+    fn terminal_apps_default_to_english_with_telex_method() {
+        for class in ["com.system76.CosmicTerm", "kitty", "alacritty"] {
+            let mut state = manager();
+            let enabled = state.update_with_app(class.to_string());
+            assert_eq!(
+                enabled,
+                Some(false),
+                "{class} must default to English mode (EN)"
+            );
+            assert_eq!(state.effective_method(), "telex");
         }
     }
 

@@ -105,7 +105,7 @@ trigger_keys = ["space", "escape"]
 
 [app_state]
 enabled = true
-terminal_input_method = "vni"
+terminal_input_method = "telex"
 english_apps = ["code", "jetbrains", "intellij", "pycharm", "webstorm", "vim", "nvim"]
 vietnamese_apps = ["telegram", "discord", "slack", "firefox", "chromium", "gedit", "gnome-text-editor"]
 terminal_apps = ["terminal", "kitty", "alacritty", "foot", "ghostty", "cosmic-term", "wezterm", "konsole", "gnome-terminal"]

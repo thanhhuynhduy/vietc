@@ -892,11 +892,13 @@ fn office_multi_app_focus_switching_writer_vscode_telegram_and_cosmic_term() {
     );
 
     rig.switch_window("cosmic-term");
-    if !rig.daemon.engine.is_enabled() {
-        rig.chord(KeyCode::KEY_LEFTCTRL, KeyCode::KEY_SPACE);
-    }
+    assert!(
+        !rig.daemon.engine.is_enabled(),
+        "cosmic-term must default to English mode"
+    );
+    rig.chord(KeyCode::KEY_LEFTCTRL, KeyCode::KEY_SPACE);
     let term_pastes_before = rig.env.borrow().terminal_paste_count;
-    rig.type_physical_ascii("echo \"xin cha2o d9o62ng nghie65p\" ");
+    rig.type_physical_ascii("echo \"xin chaof ddoongf nghieepj\" ");
     assert_eq!(
         rig.editor_text("cosmic-term"),
         "echo \"xin chào đồng nghiệp\" "

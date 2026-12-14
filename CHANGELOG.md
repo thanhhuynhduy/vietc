@@ -30,6 +30,7 @@
   - **On-Demand `BUG-MARKER` Diagnostic Hotkey (`Ctrl+Alt+Shift+B`):** Logs a single structured `[dboard] BUG-MARKER` snapshot (focused app, input method, layout, `CapsLock`/`NumLock`, current composing word, and up to 5 recent committed words `raw -> visible` with `VN`/`EN`/`restore`/`keep_vn` tags) into `dboard.log` + journald with a brief non-blocking OSD confirmation, without continuous keystroke logging; disabled in password fields, active PTY no-echo (`sudo`/`ssh`) sessions, and bypassed apps, with typed text redacted in terminals.
 
 ### Changed
+- **Terminal Default Mode (`EN` + `telex`):** Terminal emulators in `terminal_apps` (`CosmicTerm`, `kitty`, `alacritty`, `foot`, `ghostty`, `wezterm`, `gnome-terminal`, etc.) now default to **English mode (`EN`)** on focus (while still allowing manual `Ctrl+Space` toggle to Vietnamese), and default `terminal_input_method` changed from `"vni"` to `"telex"` (`daemon/src/app_state.rs`, `daemon/src/config.rs`, `dboard.toml`).
 - **Old-Style Vietnamese Tone Placement (`Kiểu cũ`):** Open diphthongs `oa`, `oe`, `uy` place tones on the first vowel (`hòa`, `khỏe`, `thủy`) and automatically shift to the second vowel when closed by a coda consonant (`hoàn`, `toán`, `huỳnh`, `tuýt`).
 - Unified pure `evdev` + `zwp_virtual_keyboard_v1` / `uinput` architecture; removed all IBus, Fcitx5, Wayland IM (`zwp_input_method_v2`), X11 XRecord, `dboardctl`, `uinputd`, `vk`, `web`, and legacy PPA/AUR packaging code.
 

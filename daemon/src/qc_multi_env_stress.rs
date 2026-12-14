@@ -757,14 +757,24 @@ fn qc_env4_terminal_password_and_bypass_isolation() {
     };
     let mut h = QcHarness::new(cfg);
 
-    // 1. COSMIC Terminal: auto_capitalize MUST be disabled, method switches to terminal_input_method ("vni")
+    // 1. COSMIC Terminal: defaults to English (EN) with terminal_input_method ("telex")
+    //    so commands/numbers never get mangled; toggling VN ON keeps auto_capitalize disabled.
     h.focus_window("term-1", "cosmic-term", false);
-    assert_eq!(h.daemon.app_state.effective_method(), "vni");
-    h.type_ascii("echo ok. tie61ng ");
+    assert_eq!(h.daemon.app_state.effective_method(), "telex");
+    assert!(
+        !h.daemon.engine.is_enabled(),
+        "Terminal must default to English mode"
+    );
+    h.type_ascii("echo ok123 ");
+    assert_eq!(h.client.text(), "echo ok123 ");
+
+    h.client.clear_screen();
+    h.daemon.engine.set_enabled(true);
+    h.type_ascii("echo ok. tieengs ");
     assert_eq!(
         h.client.text(),
         "echo ok. tiếng ",
-        "Terminal must disable auto_capitalize and use VNI"
+        "Terminal toggled to VN must disable auto_capitalize and use Telex"
     );
 
     // 2. Password field inside Chrome: 1st keystroke must disable IME & NEVER learn into UserDict

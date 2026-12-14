@@ -292,7 +292,7 @@ fn default_terminal_apps() -> Vec<String> {
 }
 
 fn default_terminal_method() -> String {
-    "vni".into()
+    "telex".into()
 }
 
 fn default_vietnamese_apps() -> Vec<String> {
@@ -609,7 +609,7 @@ terminal_input_method = "telex"
             .app_state
             .terminal_apps
             .contains(&"gnome-terminal".to_string()));
-        assert_eq!(config.app_state.terminal_input_method, "vni");
+        assert_eq!(config.app_state.terminal_input_method, "telex");
     }
 
     #[test]

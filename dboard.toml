@@ -99,7 +99,7 @@ bypass_apps = [
     "vmware",
     "gnome.boxes",
 ]
-terminal_input_method = "vni"
+terminal_input_method = "telex"
 
 [macros]
 bt = "biết"
