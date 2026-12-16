@@ -371,7 +371,7 @@ fn candidate_selection_preserves_ring_buffer_and_avoids_idle_alt_hijack() {
 
 #[test]
 fn continuous_gboard_daemon_stress_without_reset_stays_exact() {
-    let cfg = Config {
+    let mut cfg = Config {
         start_enabled: true,
         input_method: "telex".into(),
         autocorrect: true,
@@ -379,6 +379,7 @@ fn continuous_gboard_daemon_stress_without_reset_stays_exact() {
         candidate_bar: true,
         ..Config::default()
     };
+    cfg.auto_restore.enabled = true;
     let mut daemon = Daemon::new(
         cfg,
         PathBuf::from("/tmp/dboard_continuous_daemon_stress.toml"),
@@ -515,6 +516,7 @@ fn bug_marker_records_recent_words_and_respects_password_terminal_and_bypass_gua
         input_method: "telex".into(),
         ..Default::default()
     };
+    cfg.auto_restore.enabled = true;
     cfg.app_state.enabled = true;
     cfg.app_state.bypass_apps = vec!["steam_app".into()];
     cfg.app_state.terminal_apps = vec!["alacritty".into()];

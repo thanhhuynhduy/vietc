@@ -339,11 +339,12 @@ struct OfficeSimulator {
 
 impl OfficeSimulator {
     fn new(app: &str) -> Self {
-        let config = Config {
+        let mut config = Config {
             input_method: "telex".to_string(),
             start_enabled: true,
             ..Default::default()
         };
+        config.auto_restore.enabled = true;
         let daemon = Daemon::new(
             config,
             std::path::PathBuf::from("/tmp/dboard-office-matrix-test.toml"),

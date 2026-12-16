@@ -295,7 +295,8 @@ struct AdversarialOfficeRig {
 
 impl AdversarialOfficeRig {
     fn new(initial_app: &str) -> Self {
-        let config = Config::default();
+        let mut config = Config::default();
+        config.auto_restore.enabled = true;
         let config_path = std::path::PathBuf::from("/etc/dboard/config.toml");
         let engine_enabled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
         let mut daemon = Daemon::new(config, config_path, engine_enabled);

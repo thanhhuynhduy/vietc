@@ -12,7 +12,7 @@ deduplicate_keys = false
 deduplicate_window_ms = 35
 
 [auto_restore]
-enabled = true
+enabled = false
 trigger_keys = [
     "space",
     "escape",

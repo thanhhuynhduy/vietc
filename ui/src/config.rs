@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AutoRestoreConfig {
-    #[serde(default = "default_true")]
+    #[serde(default = "default_false")]
     pub enabled: bool,
 
     #[serde(default = "default_restore_keys")]
@@ -18,7 +18,7 @@ pub struct AutoRestoreConfig {
 impl Default for AutoRestoreConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             trigger_keys: default_restore_keys(),
             extra: Default::default(),
         }

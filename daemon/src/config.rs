@@ -111,7 +111,7 @@ impl Default for PasswordDetectionConfig {
 #[derive(Debug, Deserialize)]
 #[allow(dead_code)]
 pub struct AutoRestoreConfig {
-    #[serde(default = "default_true")]
+    #[serde(default = "default_false")]
     pub enabled: bool,
 
     #[serde(default = "default_restore_keys")]
@@ -143,7 +143,7 @@ pub struct AppStateConfig {
 impl Default for AutoRestoreConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             trigger_keys: default_restore_keys(),
         }
     }
@@ -513,7 +513,7 @@ bt = "biết"
         assert_eq!(config.input_method, "telex");
         assert_eq!(config.toggle_key, "space");
         assert!(config.start_enabled);
-        assert!(config.auto_restore.enabled);
+        assert!(!config.auto_restore.enabled);
         assert!(config.grab);
         assert!(config.app_state.enabled);
         assert!(!config.app_state.english_apps.is_empty());

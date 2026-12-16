@@ -506,7 +506,8 @@ struct OfficeProbeHarness {
 
 impl OfficeProbeHarness {
     fn new(app_name: &str) -> Self {
-        let config = Config::default();
+        let mut config = Config::default();
+        config.auto_restore.enabled = true;
         let mut daemon = Daemon::new(
             config,
             PathBuf::from("/tmp/dboard-probe-config.toml"),

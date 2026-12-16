@@ -652,11 +652,12 @@ fn qc_env1_chromium_omnibox_autocomplete_and_mid_sentence_click() {
 
 #[test]
 fn qc_env2_electron_vscode_discord_shortcuts_and_shift_enter() {
-    let cfg = Config {
+    let mut cfg = Config {
         autocorrect: true,
         auto_capitalize: true,
         ..Default::default()
     };
+    cfg.auto_restore.enabled = true;
     let mut h = QcHarness::new(cfg);
 
     // 1. VS Code (Electron): starts in English (`english_apps`)

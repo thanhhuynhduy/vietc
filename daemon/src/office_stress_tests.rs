@@ -371,11 +371,12 @@ struct OfficeDesktopRig {
 
 impl OfficeDesktopRig {
     fn new(method: &str, initial_app: &str) -> Self {
-        let config = Config {
+        let mut config = Config {
             input_method: method.to_string(),
             start_enabled: true,
             ..Default::default()
         };
+        config.auto_restore.enabled = true;
         let daemon = Daemon::new(
             config,
             PathBuf::from("/tmp/dboard-office-stress-nonexistent.toml"),
